@@ -1,11 +1,18 @@
 from fastapi import FastAPI
 from contextlib import asynccontextmanager
 from sqlalchemy import text
+
 from app.core.exceptions import register_exception_handlers
 from app.core.redis import close_arq_pool, init_arq_pool, redis_client
 from app.db.database import AsyncSessionLocal, engine, Base
+
 from app.api.routes.auth import router as auth_router
+from app.api.routes.orders import router as orders_router
+from app.api.routes.payments import router as payments_router
+from app.api.routes.eval import router as eval_router
+
 import app.models.user
+import app.models.core
 
 
 @asynccontextmanager
@@ -28,6 +35,9 @@ app = FastAPI(
 
 register_exception_handlers(app=app)
 app.include_router(auth_router)
+app.include_router(orders_router)
+app.include_router(payments_router)
+app.include_router(eval_router)
 
 
 @app.get("/")
