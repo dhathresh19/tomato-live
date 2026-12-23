@@ -10,6 +10,7 @@ from app.api.routes.auth import router as auth_router
 from app.api.routes.orders import router as orders_router
 from app.api.routes.payments import router as payments_router
 from app.api.routes.eval import router as eval_router
+from app.api.routes.riders import router as rider_router
 
 import app.models.user
 import app.models.core
@@ -33,13 +34,6 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-register_exception_handlers(app=app)
-app.include_router(auth_router)
-app.include_router(orders_router)
-app.include_router(payments_router)
-app.include_router(eval_router)
-
-
 @app.get("/")
 async def root():
     return {"message": "Tomato Live API is running"}
@@ -50,3 +44,10 @@ async def health():
         await session.execute(text("SELECT 1"))
     pong = await redis_client.ping()
     return {"status": "healthy", "postgres": "ok", "redis": "ok" if pong else "error"}
+
+register_exception_handlers(app=app)
+app.include_router(auth_router)
+app.include_router(orders_router)
+app.include_router(payments_router)
+app.include_router(eval_router)
+app.include_router(rider_router)
