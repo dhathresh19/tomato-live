@@ -11,6 +11,7 @@ from app.api.routes.orders import router as orders_router
 from app.api.routes.payments import router as payments_router
 from app.api.routes.eval import router as eval_router
 from app.api.routes.riders import router as rider_router
+from app.api.routes.support import router as support_router
 
 import app.models.user
 import app.models.core
@@ -51,3 +52,4 @@ app.include_router(orders_router)
 app.include_router(payments_router)
 app.include_router(eval_router)
 app.include_router(rider_router)
+app.include_router(support_router)
