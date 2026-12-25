@@ -63,14 +63,21 @@ async def offer_next_rider(db: AsyncSession, order_id: str, arq_redis) -> RiderO
         if not rider:
             continue
 
-        # Check active capacity
+        # Check active assignments AND unexpired pending offers (prevents offer herding)
         active_count = await db.scalar(
             select(func.count(Assignment.id)).where(
                 Assignment.rider_id == rid,
                 Assignment.completed_at.is_(None),
             )
         )
-        if (active_count or 0) >= rider.capacity:
+        pending_count = await db.scalar(
+            select(func.count(RiderOffer.id)).where(
+                RiderOffer.rider_id == rid,
+                RiderOffer.status == OfferStatus.PENDING,
+                RiderOffer.expires_at > now,
+            )
+        )
+        if (active_count or 0) + (pending_count or 0) >= rider.capacity:
             continue
 
         # Lock oder briefly to gaurantee still READY & unassigned before creating offer

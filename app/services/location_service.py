@@ -38,7 +38,7 @@ async def get_rider_location(rider_id: str) -> dict | None:
         "online": online,
     }
 
-async def find_nearby_online_riders(lat: float, lng: float, radius_km: float = 5.0, limit: int = 20) -> list[dict]:
+async def find_nearby_online_riders(lat: float, lng: float, radius_km: float = 5.0, limit: int = 100) -> list[dict]:
     # Returns [(rider_id, distance_km), ...] sorted nearest-first
     candidates = await redis_client.geosearch(
         name=GEO_KEY,
