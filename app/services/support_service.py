@@ -89,7 +89,7 @@ async def answer_support_question(db: AsyncSession, order: Order, question: str)
     if is_late_q:
         answer = f"Your order is currently {order.status.value}. {delay_data['detail']}."
         if eta_data:
-            answer += f" Estimated arrival: ~{eta_data['eta_mimutes']} min {eta_data['distance_km']} km away."
+            answer += f" Estimated arrival: ~{eta_data['eta_minutes']} min {eta_data['distance_km']} km away."
     else:
         if order.status == OrderStatus.DELIVERED:
             answer = "Ypur order has been DELIVERED."
@@ -99,7 +99,7 @@ async def answer_support_question(db: AsyncSession, order: Order, question: str)
             answer = (
                 f"Your order is currently {order.status.value}. "
                 f"Your rider is {eta_data['distance_km']} km away, "
-                f"With an estimated ETA of {eta_data['eta_mimutes']} minutes(s)."
+                f"With an estimated ETA of {eta_data['eta_minutes']} minute(s)."
             )
         elif order.assigned_rider_id:
             answer = f"Your order is currently {order.status.value} with a rider assigned (no recent GPS ping yet)."
