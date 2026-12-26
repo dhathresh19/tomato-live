@@ -4,7 +4,8 @@ from sqlalchemy.orm import DeclarativeBase
 from app.core.config import settings
 
 engine = create_async_engine(
-    settings.database_url,
+    # settings.database_url,    # url for local testing
+    settings.async_database_url,    # url for prod
     echo=False,
     pool_size=10,
     max_overflow=20,
