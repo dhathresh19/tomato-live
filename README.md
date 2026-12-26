@@ -1,0 +1,130 @@
+# Tomato Live — Order Dispatch & Live Tracking Backend
+
+Production-style order dispatch, payment webhook, real-time tracking (SSE), and tool-backed support backend built for **Round 2 of the Accio Jobs India AI Open**.
+
+- **Live API:** https://api-production-e6f315ff.up.railway.app
+- **Interactive OpenAPI Docs:** https://api-production-e6f315ff.up.railway.app/docs
+- **Health Check:** https://api-production-e6f315ff.up.railway.app/health
+
+---
+
+## Architecture & Stack
+
+| Component | Choice | Why |
+|---|---|---|
+| API | **FastAPI + Uvicorn + Pydantic v2** | Async I/O, strict schema validation, automatic `/docs` |
+| Database | **PostgreSQL 17 + SQLAlchemy Async (`asyncpg`)** | ACID source of truth, `Numeric(10, 2)` for money, `UUIDv7` primary keys |
+| Cache / GEO / PubSub | **Redis 7 (`redis.asyncio`)** | Geospatial nearest-rider lookup, TTL online presence, Pub/Sub fanout, job broker |
+| Background Worker | **ARQ** | Native `asyncio` worker matching FastAPI; horizontal scaling for I/O-bound dispatch |
+| Deployment | **Docker Compose / Railway (4 services)** | Separate `api`, `worker`, `postgres`, and `redis` services |
+
+### Services
+1. **`api`** — Stateless FastAPI server handling auth, orders, signed webhooks, rider location pings, SSE tracking streams, and support queries.
+2. **`worker`** — Dedicated ARQ worker consuming `dispatch_order` and deferred `expire_offer` jobs from Redis.
+3. **`postgres`** — Source of truth with strict relational & partial-unique concurrency guards.
+4. **`redis`** — Shared state for `riders:geo`, TTL presence/location keys, `order:<id>:track` Pub/Sub channels, and the ARQ queue.
+
+---
+
+## Key Features & Engineering Decisions
+
+### 1. Order State Machine & Idempotency
+- Order transitions follow `PLACED -> ACCEPTED -> READY -> PICKED_UP -> DELIVERED` (or `CANCELLED`) under `SELECT ... FOR UPDATE`.
+- Accepting an order before payment succeeds returns **`409 PAYMENT_REQUIRED`**.
+- `POST /api/orders` enforces `Idempotency-Key` via a dedicated `idempotency_keys` table (`UNIQUE(customer_id, key)`), returning `201` on creation and `200` with the same order on replay.
+- Every state change writes an immutable `OrderEvent` audit record.
+
+### 2. Signed Payment Webhooks (Replay & Tamper Safe)
+- `POST /api/payments/webhook` verifies the **raw request body** with **HMAC-SHA256** (`hmac.compare_digest` for constant-time comparison).
+- Expects header `X-Signature: t=<unix_ts>,v1=<hex>` and rejects timestamps outside a **300-second** replay window.
+- Deduplicates events on unique `payments.provider_event_id` — retries return **`200 {"status": "already_processed"}`** cleanly.
+
+### 3. Geospatial Rider Presence & Lazy Cleanup
+- `riders:geo` (Redis Sorted Set, **no TTL**, `(lng, lat)` ordering) stores candidate coordinates.
+- `rider:online:<id>` (`EX=60`) acts as the liveness heartbeat; `rider:loc:<id>` hash (`EX=300`) stores latest coordinates and timestamp.
+- Nearby lookup pipelines `EXISTS` checks against `rider:online:<id>` and performs lazy **`ZREM`** cleanup for expired riders without touching the database.
+
+### 4. Deadlock-Free Dispatch & Offer Herding Fix
+- Redis GEO lookup runs **outside** database locks (`limit=100`).
+- **Pending-offer reservation:** `offer_next_rider` checks `active_assignments + pending_offers >= rider.capacity` before creating an offer, preventing dozens of orders from piling onto the same nearest riders.
+- **Accept concurrency guard:** `accept_offer` locks rows in a **fixed order (`Order -> Rider -> Offer`)** using `SELECT ... FOR UPDATE` to prevent deadlocks, backed by partial unique index `uq_active_assignment_per_order` (`UNIQUE(order_id) WHERE completed_at IS NULL`).
+- **Offer expiry & retry:** ARQ schedules `expire_offer` with `_defer_by=30s` and retries unassigned orders after `5s`.
+
+### 5. Real-Time Tracking via SSE
+- `GET /api/orders/{order_id}/track` sends an initial **snapshot** event and then streams live location and status updates from Redis Pub/Sub (`order:<id>:track`).
+- Computes Haversine distance and ETA (assuming `25.0 km/h` average speed), emits `: keep-alive` heartbeats, and sets `X-Accel-Buffering: no`.
+
+### 6. Tool-Backed Support Assistant
+- `POST /api/support/ask` executes 4 real backend tools and returns both a human-readable answer and an explicit `tool_calls` trace:
+  - `get_order_status`
+  - `get_latest_rider_location`
+  - `calculate_delivery_eta`
+  - `get_order_delay_reason`
+
+---
+
+## Benchmarks & Load Testing
+
+Scenario: **100 riders, 10 restaurants, 60 customers, 300 concurrent orders (`rider_capacity = 2`, max fleet capacity = `200`).**
+
+| Run | Orders READY | `POST /api/orders` (`p50` / `p95`) | Duplicate Webhooks | Unique Assignments | Duplicate `409`s |
+|---|---|---|---|---|---|
+| Local Docker *(before pending-offer reservation)* | `300/300` in `15.2s` | `288.8ms` / `371.8ms` | `30/30` | `16` *(Round 1)* | `4,752` |
+| Local Docker *(after pending-offer reservation)* | `300/300` in `12.9–14.5s` | `236–248ms` / `345–489ms` | `30/30` | `100–102` *(Round 1)* | `170–186` *(-96%)* |
+| Live Railway *(`urllib`, no keep-alive, 10 workers)* | `300/300` in `56.7s` | `418.9ms` / `531.8ms` | `30/30` | `88 / 200` | `132` |
+| **Live Railway *(`httpx` keep-alive, 15 workers, TTL refresh)*** | **`300/300` in `23.8s`** | **`277.0ms` / `397.3ms`** | **`30/30`** | **`200 / 200` *(100%)* ** | **`46`** |
+
+### Key Findings
+- **Fixing offer herding** with pending-offer reservation cut `409` contention by **96%** (`4,752` → `170–186` locally, `46` live) and increased Round-1 assignments **6.25x** locally (`16` → `100+`).
+- **Connection reuse (`httpx` keep-alive)** cut live 300-order wall time by **2.38x** (`56.7s` → `23.8s`) and dropped live `POST /api/orders` `p50` from `418.9ms` to `277.0ms` by eliminating per-request TCP+TLS handshakes.
+- **Live TTL verification:** During the slower `56.7s` `urllib` run, 12 riders hit the `60s` `rider:online:<id>` expiry and stopped receiving offers automatically; refreshing rider heartbeats before dispatch in `simulator_httpx.py` filled **200/200** slots cleanly with zero over-assignment.
+
+---
+
+## Core Endpoints
+
+| Method | Path | Purpose |
+|---|---|---|
+| `GET` | `/health` | Postgres & Redis liveness check |
+| `POST` | `/api/auth/register` / `/login` / `GET /me` | JWT authentication |
+| `POST` | `/api/eval/actors` | Evaluator hook to seed actors (gated by `ENABLE_EVAL_HOOKS`) |
+| `POST` | `/api/orders` | Idempotent order creation (`Idempotency-Key`) |
+| `GET` | `/api/orders/{order_id}` | Fetch order state and details |
+| `POST` | `/api/orders/{order_id}/status` | State machine transitions (payment-gated before `ACCEPTED`) |
+| `GET` | `/api/orders/{order_id}/track` | Live Server-Sent Events (SSE) tracking stream |
+| `POST` | `/api/payments/webhook` | Raw-body HMAC-SHA256 payment webhook |
+| `POST` | `/api/riders/{rider_id}/location` | Rider GPS ping (Redis GEO + Pub/Sub) |
+| `GET` | `/api/riders/nearby` | Online riders sorted by distance |
+| `GET` | `/api/riders/{rider_id}/offers` | Rider's pending dispatch offers |
+| `POST` | `/api/riders/{rider_id}/offers/{offer_id}/accept` | Concurrency-safe offer acceptance |
+| `POST` | `/api/support/ask` | Tool-backed order status & delay support |
+
+---
+
+## Local Setup
+
+```powershell
+cp .env.example .env
+docker compose up --build
+```
+
+- API: `http://localhost:8000` (`/docs`, `/health`)
+- Postgres is exposed on host port `5433` (internal Docker network stays `postgres:5432`).
+
+### Environment Variables
+- `DATABASE_URL` — Postgres URL (`postgres://` / `postgresql://` is automatically normalized to `postgresql+asyncpg://`)
+- `REDIS_URL` — Redis DSN (parsed via `RedisSettings.from_dsn` for ARQ auth compatibility)
+- `ENABLE_EVAL_HOOKS=true` — Enables `POST /api/eval/actors` for automated grading
+- `PAYMENT_WEBHOOK_SECRET=whsec_aiopen_r2_test` — HMAC-SHA256 signing secret
+
+---
+
+## Verification Scripts
+
+```powershell
+# End-to-end live verification (10 checks with httpx keep-alive)
+uv run --with httpx scripts/test_live_httpx.py
+
+# 300-order concurrent load test against live Railway
+uv run --with httpx scripts/simulator_httpx.py
+```
