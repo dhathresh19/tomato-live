@@ -7,12 +7,13 @@ redis_client = redis.from_url(settings.redis_url, decode_responses=True)
 arq_pool: ArqRedis | None = None
 
 def get_arq_redis_settings() -> RedisSettings:
-    parsed = urlparse(settings.redis_url)
-    return RedisSettings(
-        host=parsed.hostname or "redis",
-        port=parsed.port or 6379,
-        database=int((parsed.path or "/0").lstrip("/") or 0),
-    )
+    # parsed = urlparse(settings.redis_url)
+    # return RedisSettings(
+    #     host=parsed.hostname or "redis",
+    #     port=parsed.port or 6379,
+    #     database=int((parsed.path or "/0").lstrip("/") or 0),
+    # )
+    return RedisSettings.from_dsn(settings.redis_url)
 
 async def init_arq_pool() -> ArqRedis:
     global arq_pool
