@@ -53,7 +53,7 @@ async def offer_next_rider(db: AsyncSession, order_id: str, arq_redis) -> RiderO
 
     # Redis GEO lookup happens OUTSIDE any DB row lock
     candidates = await find_nearby_online_riders(
-        restaurant.lat, restaurant.lng, radius_km=DISPATCH_RADIUS_KM, limit=50
+        restaurant.lat, restaurant.lng, radius_km=DISPATCH_RADIUS_KM, limit=100
     )
     for cand in candidates:
         rid = cand["rider_id"]

@@ -14,6 +14,15 @@ class Settings(BaseSettings):
     payment_webhook_secret: str = "whsec_aiopen_r2_test"
     enable_eval_hooks: bool = False
 
+    @property
+    def async_database_url(self) -> str:
+        url = self.database_url
+        if url.startswith("postgres://"):
+            return url.replace("postgres://", "postgresql+asyncpg://", 1)
+        if url.startswith("postgresql://"):
+            return url.replace("postgresql://", "postgresql+asyncpg://", 1)
+        return url
+
 @lru_cache
 def get_settings() -> Settings:
     return Settings()
